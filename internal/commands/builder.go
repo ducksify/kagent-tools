@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/kagent-dev/tools/internal/cache"
 	"github.com/kagent-dev/tools/internal/cmd"
@@ -427,6 +428,7 @@ func (cb *CommandBuilder) executeCommand(ctx context.Context, command string, ar
 	executor := cmd.GetShellExecutor(ctx)
 	output, err := executor.Exec(ctx, command, args...)
 	if err != nil {
+		err = cb.errorWithOutput(err, output)
 		// Create appropriate error based on command type
 		var toolError *errors.ToolError
 		switch command {
@@ -445,6 +447,32 @@ func (cb *CommandBuilder) executeCommand(ctx context.Context, command string, ar
 	}
 
 	return string(output), nil
+}
+
+const maxErrorOutputBytes = 2048
+
+// errorWithOutput adds the sanitized command output to an execution error.
+func (cb *CommandBuilder) errorWithOutput(err error, output []byte) error {
+	details := string(output)
+	// Redact before truncating so a partial token cannot leak.
+	if cb.token != "" {
+		details = strings.ReplaceAll(details, cb.token, "<REDACTED>")
+	}
+	details = strings.TrimSpace(strings.ToValidUTF8(details, "\uFFFD"))
+	if cb.token != "" {
+		details = strings.ReplaceAll(details, cb.token, "<REDACTED>")
+	}
+	if details == "" {
+		return err
+	}
+	if len(details) > maxErrorOutputBytes {
+		end := maxErrorOutputBytes
+		for end > 0 && !utf8.RuneStart(details[end]) {
+			end--
+		}
+		details = details[:end] + "... (truncated)"
+	}
+	return fmt.Errorf("%w: %s", err, details)
 }
 
 // Common command patterns as helper functions
